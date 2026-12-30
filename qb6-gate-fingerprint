@@ -1,0 +1,13 @@
+#!/bin/sh
+# Print what the patched DSDT depends on: BIOS version, the firmware's ACPI
+# memory regions and the FADT (which holds the firmware DSDT's address).
+# The patched DSDT carries memory addresses the firmware fills in at boot;
+# if any of this changes, those addresses may be stale.
+#
+# Usage: qb6-gate-fingerprint [FACP-file]   (default: the live FADT; needs root)
+facp=${1:-/sys/firmware/acpi/tables/FACP}
+echo "bios $(cat /sys/class/dmi/id/bios_version)"
+for d in /sys/firmware/memmap/*; do
+    echo "$(cat "$d/start") $(cat "$d/end") $(cat "$d/type")"
+done | grep ' ACPI ' | sort
+echo "facp $(sha256sum < "$facp" | cut -d' ' -f1)"

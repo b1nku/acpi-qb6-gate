@@ -1,0 +1,12 @@
+#!/bin/sh
+# Boot check for the _QB6 gate. If this boot used the patched DSDT but the
+# firmware no longer matches what it was built from (BIOS update, changed
+# memory layout), rebuild the initramfs: the build hook then leaves the
+# override out, so the next boot runs on the firmware's own tables.
+dir=/etc/initcpio/qb6-gate
+
+grep -q XQB6 /sys/firmware/acpi/tables/DSDT || exit 0   # override not active
+[ "$(/usr/local/bin/qb6-gate-fingerprint)" = "$(cat "$dir/fingerprint")" ] && exit 0
+
+echo "qb6-gate: firmware changed since the tables were built; rebuilding initramfs without the override" >&2
+limine-mkinitcpio

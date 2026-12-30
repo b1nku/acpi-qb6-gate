@@ -1,0 +1,11 @@
+[Unit]
+Description=Drop the _QB6 ACPI override if the firmware changed
+ConditionPathExists=/etc/initcpio/qb6-gate/fingerprint
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/qb6-gate-check
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# mkinitcpio build hook: add the _QB6 gate (patched DSDT + SSDT) as ACPI
+# table upgrades, but only while the firmware still matches what the tables
+# were built from. Installed as /etc/initcpio/install/qb6-gate.
+
+build() {
+    local dir=/etc/initcpio/qb6-gate now
+    now=$(/usr/local/bin/qb6-gate-fingerprint 2>/dev/null)
+    if [[ ! -f $dir/fingerprint || $now != "$(<"$dir/fingerprint")" ]]; then
+        warning "qb6-gate: firmware differs from the one the tables were built for; ACPI override left out"
+        return 0
+    fi
+    add_file_early "$dir/dsdt.aml" /kernel/firmware/acpi/dsdt.aml
+    add_file_early "$dir/qb6-gate.aml" /kernel/firmware/acpi/qb6-gate.aml
+}
+
+help() {
+    cat <<HELPEOF
+Adds the GU605CW _QB6 gate from /etc/initcpio/qb6-gate/ to the early
+initramfs: the DSDT with _QB6 renamed to XQB6, and an SSDT whose _QB6 only
+notifies the NVIDIA driver when the Dynamic Boost flags change. Skipped if
+the BIOS version, ACPI memory map or FADT no longer match.
+HELPEOF
+}
