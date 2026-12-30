@@ -19,6 +19,28 @@ roughly **2 W of average drain**: 10–15% of battery runtime.
 >   NVIDIA 620 open driver). Other ASUS models may have the same firmware
 >   pattern; `patch-dsdt.py` refuses anything that doesn't match.
 
+## Symptoms
+
+On battery, with nothing using the NVIDIA GPU:
+
+- **ROG Control Center** (asusctl/supergfxctl) keeps popping up **"dGPU status
+  changed"** notifications every few minutes.
+- The battery drains faster than it should while idle, about 2 W extra.
+- The dGPU flips between `active` and `suspended` every 2–3 minutes in
+  `/sys/bus/pci/devices/0000:01:00.0/power/runtime_status`, in nvtop, or in
+  ROG Control Center.
+- The kernel log shows `nvidia 0000:01:00.0: Enabling HDA controller` at the
+  same rhythm, roughly in step with battery percentage updates.
+- **No process is using the GPU**: `nvidia-smi`/`fuser` show nothing holding
+  it, and the wakes don't stop when you close apps. That's what sets this
+  apart from the usual causes (a monitoring tool polling `nvidia-smi`, a
+  browser or compositor keeping the GPU open): the wake comes from the
+  firmware, not from userspace.
+
+In other words: if you searched for "NVIDIA dGPU keeps waking up on battery",
+"Zephyrus G16 Linux battery drain", or "dGPU won't stay suspended on ASUS
+laptop", and your GPU is idle otherwise, this may be it.
+
 ## Does this affect you?
 
 On battery, with nothing using the dGPU:
