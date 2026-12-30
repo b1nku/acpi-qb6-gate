@@ -1,55 +1,119 @@
 # acpi-qb6-gate
 
-Stops the RTX 5080 Laptop GPU in the ASUS ROG Zephyrus G16 GU605CW from
-waking every 2–3 minutes on battery.
+Stops the NVIDIA dGPU in the ASUS ROG Zephyrus G16 **GU605CW** (2025, RTX
+50 series) from waking up every 2–3 minutes on battery under Linux.
+On the author's machine that was about 25 wakes an hour at about +13 W each,
+roughly **2 W of average drain**: 10–15% of battery runtime.
 
-## Why it wakes
+> **⚠️ Read before using.** This replaces one of your firmware's ACPI tables
+> at boot. Nothing is written to the BIOS chip, and removing it is one file
+> and an initramfs rebuild, but:
+> - **Build it from your own ACPI dump**, on the BIOS version you run. Never
+>   use tables built on another machine or BIOS version: the DSDT contains
+>   memory addresses the firmware fills in at boot, and they differ between
+>   BIOS versions (they moved by 16 KB between GU605CW BIOS 310 and 314).
+> - **Remove it before updating the BIOS**, then rebuild from a fresh dump.
+>   A built-in guard drops the override after one boot on changed firmware,
+>   but don't rely on it.
+> - Tested on one GU605CW (BIOS 314, Arch-based CachyOS, mkinitcpio + Limine,
+>   NVIDIA 620 open driver). Other ASUS models may have the same firmware
+>   pattern; `patch-dsdt.py` refuses anything that doesn't match.
 
-Every battery update (EC query 0x3F) is followed by EC query 0xB6. The
-firmware's `_QB6` calls `SPAB`, which rewrites the Dynamic Boost flags
-`\_SB.NPCF.DBAC/DBDC` and **always** sends `Notify(NPCF, 0xC0)`. The NVIDIA
-driver handles that notify (`nv_acpi_nvpcf_event`) by waking the GPU, which
-then idles about 20 s before suspending again. Measured: about +13 W while awake, about
-25 wakes an hour, so about 2 W on average. BIOS 310 and 314 have identical ACPI tables.
+## Does this affect you?
+
+On battery, with nothing using the dGPU:
+
+```sh
+journalctl -k -f -g 'Enabling HDA'
+```
+
+If `nvidia 0000:01:00.0: Enabling HDA controller` shows up every 2–3 minutes,
+each line is a dGPU wake. Then check that your DSDT has the same method:
+
+```sh
+sudo acpidump -o acpi.dat && acpixtract -a acpi.dat && iasl -d dsdt.dat
+grep -n -A30 'Method (_QB6' dsdt.dsl
+```
+
+You should see `_QB6` calling `SPAB (One)` / `SPAB (Zero)`, and `SPAB` ending
+in `Notify (NPCF, 0xC0)`.
+
+## Why the GPU wakes
+
+1. The embedded controller reports a battery update (EC query `0x3F`),
+   immediately followed by EC query `0xB6`.
+2. The firmware's `_QB6` method calls `SPAB`, which rewrites the Dynamic
+   Boost flags `\_SB.NPCF.DBAC/DBDC` (AC vs. battery) and **always** sends
+   `Notify(NPCF, 0xC0)`, even when nothing changed.
+3. The NVIDIA driver handles that notify (`nv_acpi_nvpcf_event`) by waking
+   the GPU. The GPU then idles about 20 s before runtime-suspending again.
 
 ## The fix
 
-- `patch-dsdt.py`: renames the DSDT's `_QB6` to `XQB6`. That's 3 bytes: the name,
-  the OEM revision +1 and the checksum.
-- `qb6-gate.asl`: a new `_QB6` with the same logic, but it only calls `SPAB`
-  when DBAC/DBDC would change: on plug/unplug, and when crossing 50% in the
-  FTBL == 2 case. Profile changes and the ASUS WMI Dynamic Boost call
+- `patch-dsdt.py` renames the DSDT's `_QB6` to `XQB6`. Same length, so only
+  3 bytes change: the name, the OEM revision (+1) and the checksum. It
+  refuses unless the input is an `_ASUS_ Notebook` DSDT with a valid
+  checksum and exactly one `_QB6` method.
+- `qb6-gate.asl` is a small SSDT with a new `_QB6`. It makes the same
+  decision as the original, but calls `SPAB` only when DBAC/DBDC would
+  actually change: on plug/unplug, and when crossing 50% charge in one
+  firmware mode. Power-profile changes and the ASUS WMI Dynamic Boost call
   notify on their own and are untouched.
-- Loaded as ACPI table upgrades from the early initramfs (`CONFIG_ACPI_TABLE_UPGRADE`).
+- Both are loaded as ACPI table upgrades from the early initramfs
+  (`CONFIG_ACPI_TABLE_UPGRADE=y`, set in most distro kernels).
 
-## Safety
+Verified with `acpiexec` against the real tables (`build.sh` runs it every
+time): nine `_QB6` events give 9 notifies with the firmware and 5 with the
+gate, one per real change. On hardware: one wake at unplug, then none.
 
-The DSDT holds RAM addresses that the firmware fills in at boot (GNVS, ABNV,
-EXBU), so the patched copy is only valid for the firmware and memory layout
-it was dumped from. `qb6-gate-fingerprint` records the BIOS version, the ACPI
-memory regions and a FADT hash.
-- The mkinitcpio hook leaves the override out if they no longer match.
-- `qb6-gate-check.service` rebuilds the initramfs on the first boot after a
-  mismatch, so at most one boot runs with stale tables.
-- Even so, remove it before a BIOS update.
+## Safety guard
 
-Rescue: boot a Limine snapshot entry (older initramfs), or remove the hook
-config and run `limine-mkinitcpio`.
+`qb6-gate-fingerprint` records what the patched DSDT depends on: the BIOS
+version, the firmware's ACPI memory regions and a hash of the FADT.
 
-## Build (from a fresh dump, on the target BIOS, without the override active)
+- The mkinitcpio hook only adds the tables while the fingerprint matches.
+- `qb6-gate-check.service` checks it at every boot. On a mismatch it
+  rebuilds the initramfs, which then leaves the override out.
 
-    sudo acpidump -o ~/acpi314.dat
-    ./build.sh ~/acpi314.dat out
+## Requirements
+
+`acpica` (iasl, acpixtract, acpiexec), Python 3, mkinitcpio. The kernel is
+tainted with "ACPI table overridden" while the override is active.
+
+## Build
+
+From an `acpidump` taken on the target BIOS, **without the override active**:
+
+```sh
+sudo acpidump -o acpi.dat
+./build.sh acpi.dat out
+```
+
+This writes `out/dsdt.aml`, `out/qb6-gate.aml` and `out/fingerprint`, and
+fails unless the acpiexec test gives the expected counts.
 
 ## Install
 
-    /etc/initcpio/qb6-gate/{dsdt.aml,qb6-gate.aml,fingerprint}   from out/
-    /usr/local/bin/qb6-gate-fingerprint, /usr/local/bin/qb6-gate-check
-    /etc/initcpio/install/qb6-gate            (initcpio-install-qb6-gate)
-    /etc/mkinitcpio.conf.d/90-qb6-gate.conf
-    /etc/systemd/system/qb6-gate-check.service (enabled)
-    then limine-mkinitcpio
+```sh
+sudo install -Dm644 -t /etc/initcpio/qb6-gate out/dsdt.aml out/qb6-gate.aml out/fingerprint
+sudo install -m755 -t /usr/local/bin qb6-gate-fingerprint qb6-gate-check
+sudo install -m644 initcpio-install-qb6-gate /etc/initcpio/install/qb6-gate
+sudo install -m644 qb6-gate-check.service /etc/systemd/system/
+sudo systemctl enable qb6-gate-check.service
+sudo /usr/local/bin/qb6-gate-fingerprint | diff - /etc/initcpio/qb6-gate/fingerprint && echo match
+sudo install -m644 90-qb6-gate.conf /etc/mkinitcpio.conf.d/
+sudo mkinitcpio -P        # or limine-mkinitcpio on Limine setups
+```
 
-## Uninstall
+After a reboot, `sudo dmesg | grep 'Table Upgrade'` should show
+`override [DSDT-_ASUS_-Notebook]` and `install [SSDT-B1NKU-QB6GATE]`.
 
-    rm /etc/mkinitcpio.conf.d/90-qb6-gate.conf, run limine-mkinitcpio
+## Uninstall (and before every BIOS update)
+
+```sh
+sudo rm /etc/mkinitcpio.conf.d/90-qb6-gate.conf
+sudo mkinitcpio -P        # or limine-mkinitcpio
+```
+
+The remaining files are inert. If a boot ever goes wrong, boot an older
+initramfs (for example a snapshot entry) and run the two commands above.

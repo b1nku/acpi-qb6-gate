@@ -9,4 +9,8 @@ grep -q XQB6 /sys/firmware/acpi/tables/DSDT || exit 0   # override not active
 [ "$(/usr/local/bin/qb6-gate-fingerprint)" = "$(cat "$dir/fingerprint")" ] && exit 0
 
 echo "qb6-gate: firmware changed since the tables were built; rebuilding initramfs without the override" >&2
-limine-mkinitcpio
+if command -v limine-mkinitcpio >/dev/null; then
+    limine-mkinitcpio
+else
+    mkinitcpio -P
+fi
